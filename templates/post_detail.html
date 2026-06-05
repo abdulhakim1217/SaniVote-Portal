@@ -1,0 +1,289 @@
+{% extends 'base.html' %}
+{% load static %}
+{% block title %}Post — SANIVote{% endblock %}
+
+{% block content %}
+<div class="mb-3">
+  <a id="back-link" href="#" class="text-sm text-muted" style="text-decoration:none;">← Back to Election</a>
+</div>
+
+<div id="alert" class="alert"></div>
+<div id="page-out"><div class="loading">Loading…</div></div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+  requireAuth();
+  const user = getUser();
+
+  // URL is /elections-page/<elId>/posts/<postId>/
+  const parts  = window.location.pathname.split('/').filter(Boolean);
+  const elId   = parts[1];
+  const postId = parts[3];
+
+  document.getElementById('back-link').href = `/elections-page/${elId}/`;
+
+  async function load() {
+    try {
+      const [eRes, cRes, pRes, vRes] = await Promise.all([
+        apiGet('/elections/'),
+        apiGet(`/elections/${elId}/posts/${postId}/candidates/`),
+        apiGet(`/elections/${elId}/posts/`),
+        apiGet(`/elections/${elId}/vote-status/`),
+      ]);
+
+      const elections  = eRes.ok ? await eRes.json() : [];
+      const candidates = cRes.ok ? await cRes.json() : [];
+      const posts      = pRes.ok ? await pRes.json() : [];
+      const voteData   = vRes.ok ? await vRes.json() : { posts: [] };
+
+      const election = elections.find(e => String(e.id) === String(elId));
+      const post     = posts.find(p => String(p.id) === String(postId));
+
+      if (!election || !post) {
+        document.getElementById('page-out').innerHTML =
+          `<div class="empty-state"><p>Post not found.</p></div>`; return;
+      }
+
+      // Check if user has already voted for this specific post
+      const postVoteStatus = voteData.posts?.find(p => String(p.post_id) === String(postId));
+const hasVoted = postVoteStatus?.has_voted || false;
+
+      render(election, post, candidates, hasVoted);
+    } catch (e) { showAlert('alert', 'Failed to load post details.'); }
+  }
+
+  function render(election, post, candidates, hasVoted) {
+    const isAdmin = user?.role === 'admin';
+    const isOpen  = election.status === 'opened';
+
+    document.getElementById('page-out').innerHTML = `
+      <!-- Header -->
+      <div class="page-hd">
+        <div class="flex items-center gap-1 mb-1">
+          ${statusBadge(election.status)}
+          <span class="text-xs text-muted">${election.title}</span>
+        </div>
+        <h1 style="font-size:1.65rem;">${post.title}</h1>
+        ${post.description ? `<p class="mt-1">${post.description}</p>` : ''}
+      </div>
+
+      <!-- Already voted notice -->
+      ${!isAdmin && hasVoted
+        ? `<div class="alert alert-success show mb-3">✓ You have already cast your vote for <strong>${post.title}</strong>.</div>`
+        : ''}
+
+      <!-- Apply form (student, open election, not voted) -->
+      ${!isAdmin && isOpen && !hasVoted ? `
+      <div class="card mb-4">
+        <div class="card-title mb-3">Apply for ${post.title}</div>
+        <div id="apply-alert" class="alert"></div>
+        <div class="form-group">
+          <label class="form-label">CGPA <span style="color:var(--t3);font-size:11px;">(Min 3.0 for automatic approval)</span></label>
+          <input class="form-control" type="number" id="a-cgpa" min="0" max="5" step="0.01" placeholder="e.g. 3.75"/>
+        </div>
+        <div class="form-group">
+          <label class="form-label">Department</label>
+          <input class="form-control" type="text" id="a-dept" placeholder="e.g. Computer Science"/>
+        </div>
+        <div class="form-group">
+          <label class="form-label">Manifesto</label>
+          <textarea class="form-control" id="a-manifesto" placeholder="Tell students why you deserve their vote…"></textarea>
+        </div>
+        <button class="btn btn-primary" id="btn-apply">Submit Application</button>
+      </div>` : ''}
+
+      <!-- Admin add candidate form -->
+      ${isAdmin ? `
+      <div class="card mb-4">
+        <div class="card-title mb-3">Add Candidate (Admin)</div>
+        <div id="admin-apply-alert" class="alert"></div>
+        <div class="form-group">
+          <label class="form-label">Username</label>
+          <input class="form-control" type="text" id="admin-username" placeholder="Student username"/>
+        </div>
+        <div class="form-group">
+          <label class="form-label">Department</label>
+          <input class="form-control" type="text" id="admin-dept" placeholder="e.g. Computer Science"/>
+        </div>
+        <div class="form-group">
+          <label class="form-label">Manifesto</label>
+          <textarea class="form-control" id="admin-manifesto" placeholder="Manifesto…"></textarea>
+        </div>
+        <button class="btn btn-success" id="btn-admin-apply">Add Candidate</button>
+      </div>` : ''}
+
+      <!-- Candidates -->
+      <div class="flex-between mb-2">
+        <h2 style="font-size:.95rem;color:var(--t2);text-transform:uppercase;letter-spacing:.06em;">Candidates</h2>
+        <span class="text-xs text-muted">${candidates.length} candidate${candidates.length !== 1 ? 's' : ''}</span>
+      </div>
+
+      ${candidates.length === 0
+        ? `<div class="empty-state"><span class="empty-icon">👤</span><p>No candidates for this post yet.</p></div>`
+        : `<div class="grid-2">
+            ${candidates.map(c => `
+              <div class="card">
+                <div class="flex-between mb-1">
+                  <div class="card-title">${c.username}</div>
+                  ${statusBadge(c.status)}
+                </div>
+                <div class="text-sm text-muted">${c.department} · CGPA: ${c.cgpa || '—'}</div>
+                <div class="hr"></div>
+                <p class="text-sm" style="display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;">
+                  ${c.manifesto || ''}
+                </p>
+                ${isAdmin && c.status === 'pending'
+                  ? `<div class="flex gap-1 mt-2">
+                      <button class="btn btn-success btn-sm approve-btn" data-id="${c.id}">Approve</button>
+                      <button class="btn btn-danger btn-sm reject-btn" data-id="${c.id}">Reject</button>
+                    </div>`
+                  : !isAdmin && isOpen && !hasVoted && c.status === 'approved'
+                    ? `<button class="btn btn-primary btn-sm mt-2 vote-btn" data-id="${c.id}">Cast Vote</button>`
+                    : ''}
+              </div>`).join('')}
+          </div>`
+      }
+    `;
+
+    bindApply();
+    bindVote();
+    bindApproveReject();
+    bindAdminAdd();
+  }
+
+  function bindApproveReject() {
+    document.querySelectorAll('.approve-btn').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const cId = btn.dataset.id;
+        btn.disabled = true; btn.textContent = 'Approving…';
+        try {
+          const res = await apiPost(`/candidates/${cId}/approve/`, {});
+          const data = await res.json();
+          if (res.ok) {
+            showAlert('alert', 'Candidate approved!', 'success');
+            setTimeout(load, 900);
+          } else {
+            showAlert('alert', data.error || 'Failed to approve candidate.');
+            btn.disabled = false; btn.textContent = 'Approve';
+          }
+        } catch {
+          showAlert('alert', 'Network error.');
+          btn.disabled = false; btn.textContent = 'Approve';
+        }
+      });
+    });
+
+    document.querySelectorAll('.reject-btn').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const cId = btn.dataset.id;
+        btn.disabled = true; btn.textContent = 'Rejecting…';
+        try {
+          const res = await apiPost(`/candidates/${cId}/reject/`, {});
+          const data = await res.json();
+          if (res.ok) {
+            showAlert('alert', 'Candidate rejected.', 'error');
+            setTimeout(load, 900);
+          } else {
+            showAlert('alert', data.error || 'Failed to reject candidate.');
+            btn.disabled = false; btn.textContent = 'Reject';
+          }
+        } catch {
+          showAlert('alert', 'Network error.');
+          btn.disabled = false; btn.textContent = 'Reject';
+        }
+      });
+    });
+  }
+
+  function bindAdminAdd() {
+    const btn = document.getElementById('btn-admin-apply');
+    if (!btn) return;
+    btn.addEventListener('click', async () => {
+      const username  = document.getElementById('admin-username').value.trim();
+      const dept      = document.getElementById('admin-dept').value.trim();
+      const manifesto = document.getElementById('admin-manifesto').value.trim();
+
+      if (!username || !dept || !manifesto) {
+        showAlert('admin-apply-alert', 'Please fill in all fields.'); return;
+      }
+
+      btn.disabled = true; btn.textContent = 'Adding…';
+      try {
+        const res = await apiPost(`/elections/${elId}/posts/${postId}/admin-add/`, {
+          username, department: dept, manifesto
+        });
+        const data = await res.json();
+        if (res.ok) {
+          showAlert('admin-apply-alert', 'Candidate added successfully!', 'success');
+          document.getElementById('admin-username').value = '';
+          document.getElementById('admin-dept').value = '';
+          document.getElementById('admin-manifesto').value = '';
+          setTimeout(load, 900);
+        } else {
+          showAlert('admin-apply-alert', data.error || 'Failed to add candidate.');
+          btn.disabled = false; btn.textContent = 'Add Candidate';
+        }
+      } catch {
+        showAlert('admin-apply-alert', 'Network error.');
+        btn.disabled = false; btn.textContent = 'Add Candidate';
+      }
+    });
+  }
+
+  function bindApply() {
+    const btn = document.getElementById('btn-apply');
+    if (!btn) return;
+    btn.addEventListener('click', async () => {
+      const cgpa      = document.getElementById('a-cgpa').value;
+      const dept      = document.getElementById('a-dept').value.trim();
+      const manifesto = document.getElementById('a-manifesto').value.trim();
+
+      if (!cgpa || !dept || !manifesto) {
+        showAlert('apply-alert', 'Please fill in all fields.'); return;
+      }
+
+      btn.disabled = true; btn.textContent = 'Submitting…';
+      try {
+        const res  = await apiPost(`/elections/${elId}/posts/${postId}/apply/`, {
+          cgpa: parseFloat(cgpa), department: dept, manifesto
+        });
+        const data = await res.json();
+if (res.ok) {
+           showAlert('apply-alert', 'Application submitted! Pending admin approval.', 'success');
+           setTimeout(load, 1400);
+        } else {
+          showAlert('apply-alert', data.error || 'Application failed.');
+        }
+      } catch { showAlert('apply-alert', 'Network error.'); }
+      finally { btn.disabled = false; btn.textContent = 'Submit Application'; }
+    });
+  }
+
+  function bindVote() {
+    document.querySelectorAll('.vote-btn').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        if (!confirm('Confirm your vote? This cannot be undone.')) return;
+        const cId = btn.dataset.id;
+        btn.disabled = true; btn.textContent = 'Voting…';
+        try {
+          const res  = await apiPost(`/elections/${elId}/posts/${postId}/vote/${cId}/`, {});
+          const data = await res.json();
+          if (res.ok) {
+            showAlert('alert', '🗳 Your vote has been cast successfully!', 'success');
+            setTimeout(load, 900);
+          } else {
+            showAlert('alert', data.error || 'Vote failed.');
+            btn.disabled = false; btn.textContent = 'Cast Vote';
+          }
+        } catch {
+          showAlert('alert', 'Network error.');
+          btn.disabled = false; btn.textContent = 'Cast Vote';
+        }
+      });
+    });
+  }
+
+  load();
+</script>
+{% endblock %}
